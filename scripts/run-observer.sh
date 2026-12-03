@@ -84,19 +84,21 @@ docker logs --tail 50 --follow "${CONTAINER_ID}" &
 LOGS_PID=$!
 
 TIMEOUT_DURATION=10m
-timeout ${TIMEOUT_DURATION}  bash -c check_nonce_grows
-EXIT_STATUS=$?
+PROBE_STATUS=0
+timeout "${TIMEOUT_DURATION}" bash -c check_nonce_grows || PROBE_STATUS=$?
 kill "${LOGS_PID}" 2>/dev/null || true
 wait "${LOGS_PID}" 2>/dev/null || true
 
-if [ ${EXIT_STATUS} -eq 1 ]; then
-  exit 1
+STOP_STATUS=0
+docker stop "${CONTAINER_ID}" || STOP_STATUS=$?
+if [ "${STOP_STATUS}" -ne 0 ]; then
+  echo "Failed to stop observer container ${CONTAINER_ID} (exit ${STOP_STATUS})" >&2
 fi
 
-# stop docker container
-docker stop "${CONTAINER_ID}"
-
-if [ ${EXIT_STATUS} -eq 124 ]; then
-   echo "exit with timeout"
-   exit 1
+if [ "${PROBE_STATUS}" -eq 124 ]; then
+  echo "exit with timeout" >&2
 fi
+if [ "${PROBE_STATUS}" -ne 0 ]; then
+  exit "${PROBE_STATUS}"
+fi
+exit "${STOP_STATUS}"
