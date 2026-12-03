@@ -64,6 +64,7 @@ jobs:
           name: digest-${{ matrix.arch }}
           path: digest-${{ matrix.arch }}
           if-no-files-found: error
+          overwrite: true
 
   publish-docker-image:
     if: github.event_name != 'pull_request'
