@@ -1,7 +1,11 @@
 name: Run observer
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches: [ master, feat/*, rc/* ]
 
 permissions:
   contents: read
