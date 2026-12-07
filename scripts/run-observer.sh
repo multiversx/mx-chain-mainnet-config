@@ -18,24 +18,13 @@ if [ $? -ne 0 ]; then
   exit 1
 fi
 
-# generate a new BLS key
-OUTPUT_FOLDER=~/output/keys
-if [ ! -f "${OUTPUT_FOLDER}/validatorKey.pem" ]; then
-  mkdir -p ${OUTPUT_FOLDER}
-  docker run --rm --mount type=bind,source=${OUTPUT_FOLDER},destination=/keys --workdir /keys multiversx/chain-keygenerator:latest
-  if [ $? -ne 0 ]; then
-    echo "cannot run keygenerator image"
-    exit 1
-  fi
-fi
-
 ## run docker image
 PORT=8080
-docker run -d -p ${PORT}:8080 --mount type=bind,source=${OUTPUT_FOLDER}/,destination=/data ${IMAGE_NAME} --validator-key-pem-file="/data/validatorKey.pem" --log-level *:DEBUG --log-save --destination-shard-as-observer=${SHARD}
-if [ $? -ne 0 ]; then
+if ! CONTAINER_ID=$(docker run -d -p ${PORT}:8080 ${IMAGE_NAME} --destination-shard-as-observer=${SHARD}); then
     echo "cannot run node image"
     exit 1
 fi
+export CONTAINER_ID
 
 
 export ADDRESS_WITH_ROUTE=http://localhost:${PORT}/network/status
@@ -55,18 +44,11 @@ check_nonce_grows() {
   FIRST_TIME=0
   PREVIOUS_NONCE=0
   RE='^[0-9]+$'
-  echo "node is running...wait for the tree to be synced"
   while true
   do
     #check if container is running
-    CONTAINER_ID=$(docker ps -q  --filter ancestor=${IMAGE_NAME})
-    if [ -z "${CONTAINER_ID}" ]; then
+    if [ -z "$(docker ps -q --filter "id=${CONTAINER_ID}")" ]; then
       echo "node is not running"
-      LAST_CONTAINER_ID=$(docker ps -aq --filter ancestor=${IMAGE_NAME} | head -n 1)
-      if [ -n "${LAST_CONTAINER_ID}" ]; then
-        echo "last lines from docker log:"
-        docker logs --tail 50 "${LAST_CONTAINER_ID}"
-      fi
       exit 1
     fi
 
@@ -97,18 +79,26 @@ check_nonce_grows() {
 }
 export -f check_nonce_grows
 
+echo "waiting for the observer to sync. streaming container logs."
+docker logs --tail 50 --follow "${CONTAINER_ID}" &
+LOGS_PID=$!
+
 TIMEOUT_DURATION=10m
-timeout ${TIMEOUT_DURATION}  bash -c check_nonce_grows
-EXIT_STATUS=$?
-if [ ${EXIT_STATUS} -eq 1 ]; then
-  exit 1
+PROBE_STATUS=0
+timeout "${TIMEOUT_DURATION}" bash -c check_nonce_grows || PROBE_STATUS=$?
+kill "${LOGS_PID}" 2>/dev/null || true
+wait "${LOGS_PID}" 2>/dev/null || true
+
+STOP_STATUS=0
+docker stop "${CONTAINER_ID}" || STOP_STATUS=$?
+if [ "${STOP_STATUS}" -ne 0 ]; then
+  echo "Failed to stop observer container ${CONTAINER_ID} (exit ${STOP_STATUS})" >&2
 fi
 
-# stop docker container
-CONTAINER_ID=$(docker ps -q  --filter ancestor=${IMAGE_NAME})
-docker stop "${CONTAINER_ID}"
-
-if [ ${EXIT_STATUS} -eq 124 ]; then
-   echo "exit with timeout"
-   exit 1
+if [ "${PROBE_STATUS}" -eq 124 ]; then
+  echo "exit with timeout" >&2
 fi
+if [ "${PROBE_STATUS}" -ne 0 ]; then
+  exit "${PROBE_STATUS}"
+fi
+exit "${STOP_STATUS}"
